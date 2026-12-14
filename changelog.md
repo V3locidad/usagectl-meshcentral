@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.57 — 2026-12-14
+
+- Les rapports PDF contiennent toujours les postes les plus et les moins utilisés, y compris sur une période glissante, des dates précises ou une seule salle. Quand dix postes ou moins sont concernés, un seul classement les présente du plus au moins utilisé.
+- L’onglet « Classement des postes » fonctionne aussi en période glissante et en dates précises (nouvelle action serveur `topPostes` hors cache hebdomadaire).
+- Nouveau menu « Contenu du PDF » à côté du bouton « Rapport PDF » : les temps de connexion Windows ne sont plus inclus par défaut. Une fois cochés, la liste des connexions est au choix : aucune (par défaut), incomplètes uniquement, ou toutes, réussies comprises. Ces choix sont mémorisés dans le navigateur.
+- Le panneau du menu s’ouvre du côté où il y a de la place quand la barre d’outils passe sur deux lignes.
+
 ## 0.0.56 — 2026-12-14
 
 - Sélection pour l’export : dans l’onglet Salles, des cases permettent de cocher plusieurs salles ; dans le détail d’une salle, de cocher seulement quelques postes. Le bouton « Rapport PDF » et le bouton « Exporter la sélection (PDF) » produisent alors le rapport de cette seule sélection, avec son périmètre en couverture et dans le nom du fichier.

@@ -16,7 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const PLUGIN_VERSION = '0.0.56';
+const PLUGIN_VERSION = '0.0.57';
 const CACHE_VERSION = 5;
 const CACHE_FILE = path.join(__dirname, 'usagectl-cache.json');
 const PRESENCE_VERSION = 1;
@@ -1336,6 +1336,7 @@ module.exports.usagectl = function (parent) {
             return sendJson(res, 200, {
                 top: all.slice(0, 10),
                 bottom: all.slice(-10).reverse(),
+                total: all.length,
                 weekLabel: lbl,
                 totalMinutes: Math.round(tSchool / 60000),
             });
@@ -1496,6 +1497,46 @@ module.exports.usagectl = function (parent) {
                         customRange: period.customRange, periodLabel: period.label,
                         rangeStart: start, rangeEnd: end, schoolHours,
                         presenceSince: presenceSinceMs(), metric: 'loggedInSessions',
+                    });
+                });
+            });
+            return;
+        }
+        if (action === 'topPostes') {
+            // Seule la présence est nécessaire : pas de lecture de la power
+            // timeline, le classement reste rapide même sur une longue période.
+            const sel = requestedSelection(req);
+            db.GetAllType('mesh', function (e1, meshDocs) {
+                if (e1) return sendJson(res, 500, { error: e1.message });
+                const meshNames = {};
+                const excludedIds = new Set();
+                (meshDocs || []).forEach(m => {
+                    if (!m || !m._id) return;
+                    meshNames[m._id] = m.name || m._id;
+                    if (isExcludedMesh(m.name)) excludedIds.add(m._id);
+                });
+                db.GetAllType('node', function (e2, nodes) {
+                    if (e2) return sendJson(res, 500, { error: e2.message });
+                    const all = [];
+                    (nodes || []).forEach(n => {
+                        if (!n || !n._id || !n.meshid || excludedIds.has(n.meshid) || !inSelection(sel, n.meshid, n._id)) return;
+                        const p = presenceInWindows(n._id, start, end, windows);
+                        if (!p.hasData) return;
+                        all.push({
+                            id: n._id, name: n.name || n._id, mesh: meshNames[n.meshid] || n.meshid,
+                            onMinutes: Math.round(p.occupiedMs / 60000),
+                            observedMinutes: Math.round(p.coverageMs / 60000),
+                            onPct: Math.round((p.occupiedMs / p.coverageMs * 100) * 10) / 10,
+                        });
+                    });
+                    all.sort((a, b) => b.onMinutes - a.onMinutes);
+                    sendJson(res, 200, {
+                        top: all.slice(0, 10),
+                        bottom: all.slice(-10).reverse(),
+                        total: all.length,
+                        days, totalMinutes: Math.round(totalMs / 60000), weekMode: false,
+                        customRange: period.customRange, periodLabel: period.label,
+                        rangeStart: start, rangeEnd: end, schoolHours,
                     });
                 });
             });
@@ -1767,7 +1808,7 @@ module.exports.usagectl = function (parent) {
             return;
         }
 
-        if (action === 'salles' || action === 'salleDetail') return rollingHandler(action, req, res);
+        if (action === 'salles' || action === 'salleDetail' || action === 'topPostes') return rollingHandler(action, req, res);
 
         return sendJson(res, 404, { error: 'action inconnue: ' + action });
     }

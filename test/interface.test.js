@@ -82,8 +82,10 @@ test('out-of-hours and ranking searches filter locally without additional API ca
   h.el('filterInput').oninput();assert.equal(h.requests.length,2);assert.doesNotMatch(h.el('content').innerHTML,/PC-A/);
 });
 test('weekly tabs are disabled outside weekly mode and keyboard skips them',()=>{
-  const h=ui();h.el('modeSel').value='rolling';h.s.updateModeUi();assert.equal(h.el('tab-heatmap').disabled,true);assert.equal(h.el('forceBtn').disabled,true);
-  h.el('tab-salles').onkeydown({key:'ArrowRight',preventDefault(){}});assert.equal(h.s.currentTab,'loginTimes');assert.equal(h.el('tab-loginTimes')['aria-selected'],'true');
+  const h=ui();h.el('modeSel').value='rolling';h.s.updateModeUi();assert.equal(h.el('tab-heatmap').disabled,true);assert.equal(h.el('tab-horsHeures').disabled,true);assert.equal(h.el('forceBtn').disabled,true);
+  assert.equal(h.el('tab-topPostes').disabled,false,'le classement existe aussi sur une période');
+  h.el('tab-salles').onkeydown({key:'ArrowRight',preventDefault(){}});assert.equal(h.s.currentTab,'topPostes');assert.equal(h.el('tab-topPostes')['aria-selected'],'true');
+  assert.equal(h.requests[h.requests.length-1].action,'topPostes');assert.equal(h.requests[h.requests.length-1].params.days,'7');
 });
 test('recalculate is disabled during a request and enabled after it finishes',async()=>{
   const h=ui(),p=h.s.loadHeatmap(true);assert.equal(h.requests[0].params.force,'1');assert.equal(h.el('forceBtn').disabled,true);

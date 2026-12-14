@@ -216,7 +216,7 @@ test('calcule l occupation sur les sessions et conserve l allumage séparément'
     plugin.handleAdminReq({ query: { action: 'loginTimes', weekStart: '2026-08-31' } }, loginResponse.res, {});
     const loginBody = JSON.parse((await loginResponse.done).body);
     assert.equal(loginBody.timeout, null);
-    assert.equal(loginBody.pluginVersion, '0.0.56');
+    assert.equal(loginBody.pluginVersion, '0.0.57');
     assert.equal(loginBody.measuredFrom, 'windows-last-input-or-interactive-logon');
     assert.equal(loginBody.rows[0].count, 1);
     assert.equal(loginBody.rows[0].lastMs, 20 * 60 * 1000);
@@ -485,6 +485,17 @@ test('limite les calculs à la sélection de salles ou de postes', async t => {
 
     const rollingDetail = await ask({ action: 'salleDetail', from: '2026-08-31', to: '2026-08-31', schoolHours: '1', meshid: meshA, nodeids: 'node//a1' });
     assert.deepEqual(rollingDetail.nodes.map(n => n.name), ['PC-A1']);
+
+    const period = { from: '2026-08-31', to: '2026-08-31', schoolHours: '1' };
+    const rollingTop = await ask({ action: 'topPostes', ...period });
+    assert.deepEqual(rollingTop.top.map(n => n.name), ['PC-A2', 'PC-A1', 'PC-B1']);
+    assert.equal(rollingTop.total, 3);
+    assert.equal(rollingTop.top[0].onPct, 100);
+    assert.equal(rollingTop.periodLabel, '31/08/2026 → 31/08/2026');
+    const rollingTopOne = await ask({ action: 'topPostes', meshid: meshA, nodeids: 'node//a1', ...period });
+    assert.deepEqual(rollingTopOne.top.map(n => n.name), ['PC-A1']);
+    assert.equal(rollingTopOne.total, 1);
+    assert.equal((await ask({ action: 'topPostes', ...week })).total, 3);
 
     const logins = await ask({ action: 'loginTimes', nodeids: 'node//b1', ...week });
     assert.deepEqual(logins.rows.map(r => r.name), ['PC-B1']);

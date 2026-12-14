@@ -16,6 +16,10 @@ La version 0.0.54 modifie l’affichage et la gestion des requêtes de l’inter
 
 Dans l’onglet **Salles**, cochez plusieurs salles ; dans le détail d’une salle, cochez seulement quelques postes. Le bouton **Rapport PDF** (ou **Exporter la sélection (PDF)**) produit alors le rapport de cette seule sélection. Sans case cochée, le rapport couvre toutes les salles, ou toute la salle ouverte. La sélection ne s’applique qu’à l’onglet Salles, où elle est visible. Le rapport d’une seule salle contient un tableau détaillé par poste.
 
+## Contenu du rapport PDF (0.0.57)
+
+Le rapport contient toujours l’occupation des salles et les postes les plus et les moins utilisés, quelle que soit la période. Le menu **Contenu du PDF** permet d’ajouter les temps de connexion Windows (non inclus par défaut) et de choisir la liste des connexions : aucune, incomplètes uniquement, ou toutes. Ces choix sont mémorisés dans le navigateur.
+
 ## Définition du taux
 
 Un poste est considéré comme **occupé** dès qu'au moins une session utilisateur OS est ouverte. Il redevient libre quand la dernière session se ferme/se déconnecte, ou dès que le PC s'éteint et que l'agent MeshCentral se déconnecte. Pour une salle :
@@ -58,9 +62,9 @@ Si le poste ne fournit ni événement 4624 ni session interactive exploitable, l
 
 La version 0.0.41 réinitialise les anciennes mesures de temps de connexion, car elles utilisaient la notification tardive `coreinfo.users` comme point de départ et pouvaient donc afficher à tort seulement 0 à 9 secondes.
 
-Les rapports PDF incluent une section dédiée au temps d'ouverture de session, avec les mêmes mesures que l'onglet, aussi bien pour une semaine précise que pour une période glissante.
+Les rapports PDF peuvent inclure, sur demande (menu **Contenu du PDF**), une section dédiée au temps d'ouverture de session, avec les mêmes mesures que l'onglet, aussi bien pour une semaine précise que pour une période glissante.
 
-Chaque poste dispose d'un bouton **Historique** qui affiche toutes les tentatives de la période sélectionnée : début Windows, apparition du bureau ou fin, durée, compte Windows, résultat, source de mesure et raison d'un éventuel échec. Le même historique détaillé est ajouté aux rapports PDF. Les mesures créées avant la version 0.0.48 affichent « — » pour l'utilisateur, car cette information n'était pas encore enregistrée.
+Chaque poste dispose d'un bouton **Historique** qui affiche toutes les tentatives de la période sélectionnée : début Windows, apparition du bureau ou fin, durée, compte Windows, résultat, source de mesure et raison d'un éventuel échec. Dans les rapports PDF, cette liste est facultative : aucune, incomplètes uniquement, ou toutes les connexions. Les mesures créées avant la version 0.0.48 affichent « — » pour l'utilisateur, car cette information n'était pas encore enregistrée.
 
 ## Important après la mise à jour
 

@@ -112,6 +112,16 @@
   .top-cols > div { min-width:0; } .top-cols h3 { font-size:13px; }
   .heat-cell { width:auto; min-width:65px; height:42px; display:grid; place-items:center; border-radius:5px; }
   .empty { color:var(--muted); padding:32px; }
+  .pdf-group { display:inline-flex; gap:6px; align-items:center; }
+  .pdf-options { position:relative; }
+  .pdf-options summary { list-style:none; display:flex; align-items:center; min-height:32px; padding:0 10px; border:1px solid #cbd6e3; border-radius:6px; background:#fff; font-weight:550; cursor:pointer; }
+  .pdf-options summary::-webkit-details-marker { display:none; }
+  .pdf-options summary::after { content:'▾'; margin-left:6px; color:var(--muted); }
+  .pdf-options[open] summary { border-color:#98b4dc; background:#f3f7fc; }
+  .pdf-options-panel { position:absolute; right:0; top:calc(100% + 6px); z-index:20; width:300px; display:grid; gap:10px; padding:12px; background:#fff; border:1px solid var(--line); border-radius:9px; box-shadow:0 10px 28px rgba(20,35,59,.14); }
+  .pdf-options-panel label { display:flex; gap:8px; align-items:center; }
+  .pdf-options-panel .pdf-sub { display:grid; gap:4px; padding-left:24px; color:var(--muted); font-size:12px; }
+  .pdf-options-note { color:var(--muted); font-size:11px; }
   .selection-bar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; min-height:46px; margin:0 0 10px; padding:7px 12px; border:1px dashed #cbd6e3; border-radius:9px; color:var(--muted); font-size:12px; }
   .selection-bar.active { border:1px solid #c7d9f6; background:var(--soft); color:var(--ink); }
   .selection-bar .selection-actions { display:flex; gap:8px; margin-left:auto; }
@@ -174,7 +184,23 @@
   <span style="flex:1"></span>
   <button id="refreshBtn" class="primary">Rafraîchir</button>
   <button id="forceBtn" title="Recalculer en ignorant le cache">Recalculer</button>
+  <span class="pdf-group">
   <button id="pdfBtn" title="Télécharger le rapport de la période sélectionnée">Rapport PDF</button>
+  <details class="pdf-options" id="pdfOptions">
+    <summary title="Choisir les sections ajoutées au rapport PDF">Contenu du PDF</summary>
+    <div class="pdf-options-panel">
+      <div class="pdf-options-note">Toujours inclus : occupation des salles et postes les plus et les moins utilisés.</div>
+      <label><input type="checkbox" id="pdfLogins"> Temps de connexion Windows</label>
+      <label class="pdf-sub" for="pdfLoginHistory">Liste des connexions
+        <select id="pdfLoginHistory">
+          <option value="none" selected>Aucune</option>
+          <option value="incomplete">Incomplètes uniquement</option>
+          <option value="all">Toutes, réussies comprises</option>
+        </select>
+      </label>
+    </div>
+  </details>
+  </span>
 </div>
 
 <nav class="tabs" role="tablist" aria-label="Vues des statistiques">
@@ -794,8 +820,7 @@
   // ====== Onglet Top postes ======
   function loadTopPostes(force) {
     currentTab = 'topPostes'; setActiveTab();
-    if (!isWeekMode()) { invalidateView(); displayedKey = null; setContent('<div class="empty">Cette vue est disponible en mode Semaine précise.</div>'); return Promise.resolve(); }
-    var q = getQuery(); if (force) q.force = '1';
+    var q = getQuery(); if (force && isWeekMode()) q.force = '1';
     return requestView('topPostes', q, function (r) { lastTopResult = r; renderTopPostes(r); });
   }
   function renderTopPostes(r) {
@@ -807,8 +832,9 @@
       h += '</tbody></table></div>';
       return h;
     }
-    var html = '<div class="hdr"><h3>Top postes occupés — ' + escapeHtml(r.weekLabel || '') + '</h3></div>'
-             + '<div class="top-cols">'
+    var html = '<div class="hdr"><h3>Postes les plus et les moins utilisés — ' + escapeHtml(r.weekLabel || r.periodLabel || '') + '</h3></div>';
+    if (r.total != null && r.total <= 10) html += tbl('Classement des ' + r.total + ' postes', r.top || []);
+    else html += '<div class="top-cols">'
              + '<div>' + tbl('🔥 Les 10 plus utilisés', r.top || []) + '</div>'
              + '<div>' + tbl('💤 Les 10 moins utilisés', r.bottom || []) + '</div>'
              + '</div>';
@@ -937,7 +963,7 @@
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
       var name = t.getAttribute('data-tab'), active = name === currentTab;
       t.classList.toggle('active', active); t.setAttribute('aria-selected', String(active)); t.tabIndex = active ? 0 : -1;
-      t.disabled = !isWeekMode() && ['heatmap','horsHeures','topPostes'].indexOf(name) >= 0;
+      t.disabled = !isWeekMode() && ['heatmap','horsHeures'].indexOf(name) >= 0;
       t.title = t.disabled ? 'Disponible en mode Semaine précise' : '';
     });
     $('content').setAttribute('aria-labelledby', 'tab-' + currentTab);
@@ -967,7 +993,7 @@
   // ====== Mode UI ======
   function updateModeUi() {
     var m = $('modeSel').value;
-    if (m !== 'week' && ['heatmap','horsHeures','topPostes'].indexOf(currentTab) >= 0) { currentTab = 'salles'; inDetail = false; detailMeshid = null; }
+    if (m !== 'week' && ['heatmap','horsHeures'].indexOf(currentTab) >= 0) { currentTab = 'salles'; inDetail = false; detailMeshid = null; }
     setActiveTab();
     $('weekWrap').style.display = (m === 'week') ? '' : 'none';
     $('rollingWrap').style.display = (m === 'rolling') ? '' : 'none';
@@ -1021,8 +1047,11 @@
   function buildAndDownloadPdf() {
     var btn = $('pdfBtn'); btn.disabled = true; btn.textContent = '⏳ Préparation…';
     var scope = pdfScope();
+    var options = pdfOptions();
+    $('pdfOptions').open = false;
     loadHtml2Pdf().then(function () {
       var q = Object.assign(getQuery(), scope.params);
+      var loginRequest = options.logins ? api('loginTimes', q) : Promise.resolve(null);
       function filename(period) { return 'usagectl_' + (scope.file ? scope.file + '_' : '') + period + '.pdf'; }
       // Une seule salle (entière ou quelques postes) : tableau détaillé par poste.
       var detailRequest = scope.single ? api('salleDetail', q) : Promise.resolve(null);
@@ -1030,11 +1059,12 @@
       if (!isWeekMode()) {
         return Promise.all([
           api('salles', q),
-          api('loginTimes', q),
+          loginRequest,
           detailRequest,
+          api('topPostes', q),
         ]).then(function (r) {
           btn.textContent = '⏳ Rendu PDF…';
-          var html = reportInnerRolling(r[0], r[1], scope, r[2]);
+          var html = reportInnerRolling(r[0], r[1], scope, r[2], r[3], options);
           var periodFile = $('modeSel').value === 'custom' ? (q.from + '_' + q.to) : ('rolling_' + $('daysSel').value + 'j');
           return renderPdf(html, filename(periodFile), pdfProgress(btn));
         });
@@ -1045,11 +1075,11 @@
         api('heatmap', allRooms),
         api('horsHeures', allRooms),
         api('topPostes', q),
-        api('loginTimes', q),
+        loginRequest,
         detailRequest,
       ]).then(function (r) {
         btn.textContent = '⏳ Rendu PDF…';
-        var html = reportInnerWeek(r[0], r[1], r[2], r[3], r[4], scope, r[5]);
+        var html = reportInnerWeek(r[0], r[1], r[2], r[3], r[4], scope, r[5], options);
         return renderPdf(html, filename(q.weekStart), pdfProgress(btn));
       });
     }).catch(function (e) {
@@ -1058,6 +1088,40 @@
       btn.disabled = false; updatePdfButton();
     });
   }
+
+  // Sections facultatives du PDF, mémorisées dans le navigateur.
+  function pdfOptions() {
+    var history = $('pdfLoginHistory').value;
+    return { logins: !!$('pdfLogins').checked, history: ['none', 'incomplete', 'all'].indexOf(history) >= 0 ? history : 'none' };
+  }
+  function syncPdfOptions(save) {
+    $('pdfLoginHistory').disabled = !$('pdfLogins').checked;
+    if (!save) return;
+    try { localStorage.setItem('usagectl.pdfOptions', JSON.stringify(pdfOptions())); } catch (_) {}
+  }
+  (function initPdfOptions() {
+    try {
+      var saved = JSON.parse(localStorage.getItem('usagectl.pdfOptions') || 'null');
+      if (saved) { $('pdfLogins').checked = !!saved.logins; if (saved.history) $('pdfLoginHistory').value = saved.history; }
+    } catch (_) {}
+    syncPdfOptions(false);
+    $('pdfLogins').onchange = function () { syncPdfOptions(true); };
+    $('pdfLoginHistory').onchange = function () { syncPdfOptions(true); };
+    if (document.addEventListener) document.addEventListener('click', function (event) {
+      var box = $('pdfOptions');
+      if (box && box.open && box.contains && !box.contains(event.target)) box.open = false;
+    });
+    // Quand la barre passe sur deux lignes, le bouton peut se retrouver à
+    // gauche : le panneau s'ouvre alors vers la droite pour rester visible.
+    var options = $('pdfOptions');
+    if (options.addEventListener) options.addEventListener('toggle', function () {
+      var panel = options.open && options.querySelector('.pdf-options-panel');
+      if (!panel) return;
+      var openRight = options.getBoundingClientRect().right - panel.offsetWidth < 8;
+      panel.style.left = openRight ? '0' : 'auto';
+      panel.style.right = openRight ? 'auto' : '0';
+    });
+  })();
 
   function pdfProgress(btn) {
     return function (page, total) { btn.textContent = '⏳ Rendu PDF… page ' + page + ' / ' + total; };
@@ -1256,7 +1320,7 @@
          + '</span>';
   }
 
-  function reportInnerWeek(salles, heatmap, hors, top, loginTimes, scope, detail) {
+  function reportInnerWeek(salles, heatmap, hors, top, loginTimes, scope, detail, options) {
     var weekLabel = salles.weekLabel || '';
     var sallesList = salles.salles || [];
     var scopeLabel = scope ? scope.label : 'Toutes les salles';
@@ -1335,16 +1399,8 @@
     html += '</tbody></table>';
     html += '<div class="legend"><span>0 %</span><span class="grad"></span><span>100 %</span></div>';
 
-    // Page 3 : Top postes (deux colonnes). Pour une seule salle, le détail
-    // par poste ci-dessus les montre déjà tous.
-    if (!(scope && scope.single)) {
-      html += '<div class="page-break"></div>';
-      html += '<h2>Top postes</h2>';
-      html += '<div class="two-cols">'
-            + '<div class="avoid-break"><h3>🔥 Les 10 plus utilisés</h3>' + topTable(top.top) + '</div>'
-            + '<div class="avoid-break"><h3>💤 Les 10 moins utilisés</h3>' + topTable(top.bottom) + '</div>'
-            + '</div>';
-    }
+    // Page 3 : postes les plus et les moins utilisés
+    html += reportTopSection(top);
 
     // Page 4 : Hors-heures top 25
     var horsList = (hors.nodes || []).filter(function (n) { return n.offMinutes > 0; }).slice(0, 25);
@@ -1362,7 +1418,7 @@
       html += '</tbody></table>';
     }
 
-    html += reportLoginTimes(loginTimes, scope);
+    if (loginTimes) html += reportLoginTimes(loginTimes, scope, options && options.history);
 
     html += '<div class="footer-note muted" style="margin-top:18px;text-align:center;font-size:9px">usagectl · ' + escapeHtml(weekLabel) + ' · généré le ' + nowLabel + '</div>';
     return html;
@@ -1392,6 +1448,21 @@
          + '<div class="muted" style="margin-top:6px;font-size:9px">« Mesuré » est la durée pendant laquelle la présence du poste a été suivie sur la période.</div>';
   }
 
+  function reportTopSection(top) {
+    var best = (top && top.top) || [];
+    if (!best.length) return '';
+    var total = top.total != null ? top.total : null;
+    var html = '<div class="page-break"></div><h2>Postes les plus et les moins utilisés</h2>';
+    // Dix postes ou moins : un seul classement, sans répéter les mêmes postes.
+    if (total != null && total <= 10) {
+      return html + '<div class="avoid-break"><h3>Classement des ' + total + ' poste' + (total > 1 ? 's' : '') + ', du plus au moins utilisé</h3>' + topTable(best) + '</div>';
+    }
+    return html + '<div class="two-cols">'
+         + '<div class="avoid-break"><h3>🔥 Les 10 plus utilisés</h3>' + topTable(best) + '</div>'
+         + '<div class="avoid-break"><h3>💤 Les 10 moins utilisés</h3>' + topTable(top.bottom) + '</div>'
+         + '</div>';
+  }
+
   function topTable(list) {
     var h = '<table><thead><tr><th>Poste</th><th>Salle</th><th style="width:50px">%</th><th style="width:95px">Occupé / observé</th></tr></thead><tbody>';
     (list || []).forEach(function (n) {
@@ -1402,13 +1473,13 @@
     return h;
   }
 
-  function reportLoginTimes(loginTimes, scope) {
+  function reportLoginTimes(loginTimes, scope, history) {
     var rows = (loginTimes && loginTimes.rows) || [];
     var roomStats = (loginTimes && loginTimes.roomStats) || [];
     var globalStats = (loginTimes && loginTimes.globalStats) || {};
     var html = '<div class="page-break"></div>'
              + '<h2>Temps d’ouverture de session Windows</h2>'
-             + '<div class="muted" style="margin-bottom:10px">Délai entre le meilleur départ fourni par Windows et la disponibilité confirmée du bureau. Le départ est la dernière saisie Windows lorsqu’elle est disponible ; sinon, l’heure de création de la session Windows est utilisée. La source exacte figure dans l’historique. Les connexions toujours en cours sont indiquées à l’instant de génération.</div>';
+             + '<div class="muted" style="margin-bottom:10px">Délai entre le meilleur départ fourni par Windows et la disponibilité confirmée du bureau. Le départ est la dernière saisie Windows lorsqu’elle est disponible ; sinon, l’heure de création de la session Windows est utilisée. Les connexions toujours en cours sont indiquées à l’instant de génération.</div>';
     if (!rows.length) return html + '<div class="muted">Aucun poste Windows sur cette période.</div>';
     var scopeLabel = scope ? scope.title : 'Lycée — toutes les salles';
     html += '<h3 style="margin-top:14px">Temps moyen de connexion</h3>'
@@ -1445,15 +1516,22 @@
     });
     html += '</tbody></table>';
     html += '<div class="muted" style="margin-top:6px;font-size:9px">Une mesure incomplète ne signifie pas que la connexion Windows a échoué : elle correspond à une heure de départ indisponible, une session fermée ou un agent déconnecté avant la disponibilité confirmée du bureau. Le compte Windows associé est conservé.</div>';
+    // Liste des connexions : aucune par défaut, les incomplètes seules ou
+    // toutes (réussies comprises) selon le choix fait dans « Contenu du PDF ».
+    if (history !== 'incomplete' && history !== 'all') return html;
     var allHistory = [];
     rows.forEach(function (n) {
       (n.history || []).forEach(function (e) {
+        if (history === 'incomplete' && e.status === 'ready') return;
         allHistory.push({ name: n.name, mesh: n.mesh, event: e });
       });
     });
     allHistory.sort(function (a, b) { return Number(b.event.startAt) - Number(a.event.startAt); });
+    if (!allHistory.length && history === 'incomplete') {
+      html += '<h3 style="margin-top:18px">Connexions incomplètes</h3><div class="muted">Aucune connexion incomplète sur cette période.</div>';
+    }
     if (allHistory.length) {
-      html += '<h3 style="margin-top:18px">Historique détaillé</h3>'
+      html += '<h3 style="margin-top:18px">' + (history === 'incomplete' ? 'Connexions incomplètes' : 'Toutes les connexions') + '</h3>'
             + '<table><thead><tr><th>Poste</th><th>Salle</th><th>Début Windows</th><th>Fin / bureau</th><th>Durée</th><th>Utilisateur</th><th>Résultat</th><th>Source</th></tr></thead><tbody>';
       allHistory.forEach(function (item) {
         var e = item.event;
@@ -1472,7 +1550,7 @@
     return html;
   }
 
-  function reportInnerRolling(salles, loginTimes, scope, detail) {
+  function reportInnerRolling(salles, loginTimes, scope, detail, top, options) {
     var sallesList = salles.salles || [];
     var now = new Date();
     var nowLabel = pad(now.getDate()) + '/' + pad(now.getMonth() + 1) + '/' + now.getFullYear() + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes());
@@ -1496,7 +1574,8 @@
     html += '</tbody></table>';
     html += '<div class="muted" style="margin-top:6px;font-size:9px">Durées moyennes par poste sur la période sélectionnée.</div>';
     html += reportPostesTable(detail, false);
-    html += reportLoginTimes(loginTimes, scope);
+    html += reportTopSection(top);
+    if (loginTimes) html += reportLoginTimes(loginTimes, scope, options && options.history);
     html += '<div class="muted" style="margin-top:18px;text-align:center;font-size:9px">usagectl · ' + nowLabel + '</div>';
     return html;
   }
