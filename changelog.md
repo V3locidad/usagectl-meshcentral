@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.55 — 2026-12-14
+
+- Correction de l’export PDF des rapports longs : le rapport est désormais découpé en pages A4 et chaque page est dessinée séparément. Rendu d’un seul bloc, un long historique de connexions dépassait la taille maximale d’un canvas : Firefox affichait « Canvas exceeds max size » et Chrome produisait des pages blanches.
+- Les grands tableaux sont coupés entre deux lignes, avec leur en-tête répété sur chaque page ; un titre reste sur la même page que le tableau qui le suit.
+- Le bouton indique la progression du rendu, page par page.
+
 ## 0.0.54 — 2026-10-13
 
 - Présentation harmonisée : filtres de période regroupés, onglets accessibles au clavier, synthèse des salles et tableaux défilants sur petits écrans.

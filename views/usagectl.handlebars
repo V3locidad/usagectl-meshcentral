@@ -918,7 +918,7 @@
           btn.textContent = '⏳ Rendu PDF…';
           var html = reportInnerRolling(r[0], r[1]);
           var periodFile = $('modeSel').value === 'custom' ? (q.from + '_' + q.to) : ('rolling_' + $('daysSel').value + 'j');
-          return renderPdf(html, 'usagectl_' + (roomOnly ? safeFilename(roomName) + '_' : '') + periodFile + '.pdf');
+          return renderPdf(html, 'usagectl_' + (roomOnly ? safeFilename(roomName) + '_' : '') + periodFile + '.pdf', pdfProgress(btn));
         });
       }
       btn.textContent = '⏳ Calcul…';
@@ -931,7 +931,7 @@
       ]).then(function (r) {
         btn.textContent = '⏳ Rendu PDF…';
         var html = reportInnerWeek(r[0], r[1], r[2], r[3], r[4]);
-        return renderPdf(html, 'usagectl_' + (roomOnly ? safeFilename(roomName) + '_' : '') + q.weekStart + '.pdf');
+        return renderPdf(html, 'usagectl_' + (roomOnly ? safeFilename(roomName) + '_' : '') + q.weekStart + '.pdf', pdfProgress(btn));
       });
     }).catch(function (e) {
       alert('Erreur génération PDF: ' + e.message);
@@ -940,11 +940,20 @@
     });
   }
 
+  function pdfProgress(btn) {
+    return function (page, total) { btn.textContent = '⏳ Rendu PDF… page ' + page + ' / ' + total; };
+  }
+
   function safeFilename(value) {
     return String(value || 'salle').replace(/[^a-z0-9_-]+/gi, '_').replace(/^_+|_+$/g, '');
   }
 
-  function renderPdf(innerHtml, filename) {
+  // Le rapport est découpé en pages A4 avant le rendu, et chaque page est
+  // dessinée dans son propre canvas. Rendu d'un seul bloc, un long historique
+  // de connexions dépassait la taille maximale d'un canvas : Firefox échouait
+  // (« Canvas exceeds max size ») et Chrome produisait des pages blanches.
+  var PDF_MARGIN_MM = [12, 10, 12, 10];
+  function renderPdf(innerHtml, filename, onProgress) {
     var holder = document.createElement('div');
     holder.style.cssText = 'position:fixed;left:-99999px;top:0;width:190mm;background:#fff;';
     var styleTag = document.createElement('style');
@@ -954,20 +963,124 @@
     content.innerHTML = innerHtml;
     holder.appendChild(content);
     document.body.appendChild(holder);
+    var pages;
+    try {
+      // Hauteur utile d'une page A4 (297 mm moins les marges) à la largeur du rapport.
+      var ratio = (297 - PDF_MARGIN_MM[0] - PDF_MARGIN_MM[2]) / (210 - PDF_MARGIN_MM[1] - PDF_MARGIN_MM[3]);
+      var maxHeight = Math.floor(content.getBoundingClientRect().width * ratio) - 4;
+      pages = paginateReport(content, holder, maxHeight);
+      // html2canvas recopie tout le document à chaque rendu : on n'y laisse
+      // que la page en cours, pas le rapport entier.
+      pages.forEach(function (p) { holder.removeChild(p); });
+    } catch (e) {
+      document.body.removeChild(holder);
+      return Promise.reject(e);
+    }
     var opt = {
-      margin: [12, 10, 12, 10],
+      margin: PDF_MARGIN_MM,
       filename: filename,
       image: { type: 'jpeg', quality: 0.95 },
       html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
       jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
       pagebreak: { mode: ['css', 'legacy'], before: '.page-break', avoid: '.avoid-break' },
     };
-    return window.html2pdf().set(opt).from(content).save().then(function () {
+    var worker = window.html2pdf().set(opt);
+    pages.forEach(function (page, i) {
+      if (i > 0) worker = worker.get('pdf').then(function (pdf) { pdf.addPage(); });
+      worker = worker.then(function () { if (onProgress) onProgress(i + 1, pages.length); })
+        .from(page).toContainer().toCanvas().toPdf();
+    });
+    return worker.save().then(function () {
       document.body.removeChild(holder);
     }, function (e) {
       document.body.removeChild(holder);
       throw e;
     });
+  }
+
+  // Répartit les blocs du rapport sur des pages d'au plus maxHeight pixels.
+  // Les grands tableaux sont coupés entre deux lignes, avec leur en-tête
+  // répété ; un titre reste sur la même page que le bloc qui le suit.
+  function paginateReport(content, holder, maxHeight) {
+    // Figer les largeurs de colonnes mesurées sur le tableau complet : chaque
+    // morceau garde ainsi la même mise en page d'une page à l'autre.
+    var splittable = Array.prototype.filter.call(content.children, function (node) {
+      return node.tagName === 'TABLE' && node.tHead && node.tHead.rows.length && node.tBodies.length === 1 &&
+        !node.classList.contains('avoid-break');
+    });
+    var widths = splittable.map(function (table) {
+      return Array.prototype.map.call(table.tHead.rows[0].cells, function (c) { return c.getBoundingClientRect().width; });
+    });
+    // Détaché du document, le rapport complet n'est plus remis en page à
+    // chaque ligne déplacée.
+    holder.removeChild(content);
+
+    var pages = [], page = null;
+    function newPage() {
+      page = document.createElement('div');
+      page.style.cssText = 'display:flow-root;width:100%;background:#fff;';
+      holder.appendChild(page);
+      pages.push(page);
+    }
+    function fits() { return page.offsetHeight <= maxHeight; }
+    // Place des blocs ensemble ; s'ils débordent d'une page déjà entamée,
+    // ils passent ensemble sur la page suivante.
+    function place(nodes) {
+      nodes.forEach(function (n) { page.appendChild(n); });
+      if (!fits() && page.childNodes.length > nodes.length) {
+        newPage();
+        nodes.forEach(function (n) { page.appendChild(n); });
+      }
+    }
+    function tablePart(table, colWidths) {
+      var part = table.cloneNode(false);
+      part.style.tableLayout = 'fixed';
+      var cols = document.createElement('colgroup');
+      colWidths.forEach(function (w) {
+        var col = document.createElement('col');
+        col.style.width = w + 'px';
+        cols.appendChild(col);
+      });
+      part.appendChild(cols);
+      part.appendChild(table.tHead.cloneNode(true));
+      part.appendChild(document.createElement('tbody'));
+      return part;
+    }
+    function placeTable(table, colWidths, before) {
+      var rows = Array.prototype.slice.call(table.tBodies[0].rows);
+      var part = tablePart(table, colWidths);
+      if (rows.length) part.tBodies[0].appendChild(rows[0]);
+      place(before.concat([part]));
+      for (var i = 1; i < rows.length; i++) {
+        part.tBodies[0].appendChild(rows[i]);
+        if (fits()) continue;
+        newPage();
+        part = tablePart(table, colWidths);
+        part.tBodies[0].appendChild(rows[i]);
+        page.appendChild(part);
+      }
+    }
+
+    newPage();
+    var carry = [];
+    Array.prototype.slice.call(content.children).forEach(function (node) {
+      if (node.classList.contains('page-break')) {
+        if (carry.length) { place(carry); carry = []; }
+        if (page.childNodes.length) newPage();
+        return;
+      }
+      // Titres et texte d'introduction accompagnent le bloc suivant.
+      if (/^H[1-6]$/.test(node.tagName) || (carry.length && node.tagName === 'DIV' && node.classList.contains('muted'))) {
+        carry.push(node);
+        return;
+      }
+      var index = splittable.indexOf(node);
+      if (index >= 0) placeTable(node, widths[index], carry);
+      else place(carry.concat([node]));
+      carry = [];
+    });
+    if (carry.length) place(carry);
+    return pages.filter(function (p) { return p.childNodes.length > 0; });
   }
 
   function reportCss() {
