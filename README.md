@@ -12,6 +12,10 @@ Le suivi des connexions s’actualise toutes les 15 secondes, en conservant les 
 
 La version 0.0.54 modifie l’affichage et la gestion des requêtes de l’interface. Elle ne réinitialise pas les mesures et conserve les règles de calcul décrites ci-dessous.
 
+## Exporter une sélection (0.0.56)
+
+Dans l’onglet **Salles**, cochez plusieurs salles ; dans le détail d’une salle, cochez seulement quelques postes. Le bouton **Rapport PDF** (ou **Exporter la sélection (PDF)**) produit alors le rapport de cette seule sélection. Sans case cochée, le rapport couvre toutes les salles, ou toute la salle ouverte. La sélection ne s’applique qu’à l’onglet Salles, où elle est visible. Le rapport d’une seule salle contient un tableau détaillé par poste.
+
 ## Définition du taux
 
 Un poste est considéré comme **occupé** dès qu'au moins une session utilisateur OS est ouverte. Il redevient libre quand la dernière session se ferme/se déconnecte, ou dès que le PC s'éteint et que l'agent MeshCentral se déconnecte. Pour une salle :

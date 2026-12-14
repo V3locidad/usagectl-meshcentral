@@ -216,7 +216,7 @@ test('calcule l occupation sur les sessions et conserve l allumage séparément'
     plugin.handleAdminReq({ query: { action: 'loginTimes', weekStart: '2026-08-31' } }, loginResponse.res, {});
     const loginBody = JSON.parse((await loginResponse.done).body);
     assert.equal(loginBody.timeout, null);
-    assert.equal(loginBody.pluginVersion, '0.0.55');
+    assert.equal(loginBody.pluginVersion, '0.0.56');
     assert.equal(loginBody.measuredFrom, 'windows-last-input-or-interactive-logon');
     assert.equal(loginBody.rows[0].count, 1);
     assert.equal(loginBody.rows[0].lastMs, 20 * 60 * 1000);
@@ -392,4 +392,102 @@ test('calcule l occupation sur les sessions et conserve l allumage séparément'
     assert.deepEqual(storedLogins.nodes[nodeId].events.map(e => e[3]), ['ready', 'ready', 'start-unavailable', 'agent-offline']);
     assert.deepEqual(storedLogins.nodes[nodeId].events.map(e => e[4]), ['windows-wts-input', 'windows-event-4624', 'meshagent-session', 'meshagent-session']);
     assert.deepEqual(storedLogins.nodes[nodeId].events.map(e => e[6]), ['DOMAINE\\alice', 'bob', 'charlie', 'dave']);
+});
+
+test('limite les calculs à la sélection de salles ou de postes', async t => {
+    const realNow = Date.now;
+    const realExistsSync = fs.existsSync;
+    const realWriteFileSync = fs.writeFileSync;
+    const realRenameSync = fs.renameSync;
+    const pluginFile = p => /usagectl-(cache|presence|logins)\.json(\.tmp)?$/.test(String(p));
+    let now = new Date(2026, 7, 31, 8, 0, 0, 0).getTime(); // lundi 08:00
+    Date.now = () => now;
+    fs.existsSync = p => pluginFile(p) ? false : realExistsSync(p);
+    fs.writeFileSync = (p, ...args) => pluginFile(p) ? undefined : realWriteFileSync(p, ...args);
+    fs.renameSync = (from, to) => pluginFile(from) ? undefined : realRenameSync(from, to);
+    t.after(() => {
+        Date.now = realNow;
+        fs.existsSync = realExistsSync;
+        fs.writeFileSync = realWriteFileSync;
+        fs.renameSync = realRenameSync;
+    });
+
+    const meshA = 'mesh//salle-a', meshB = 'mesh//salle-b';
+    const nodes = [
+        { _id: 'node//a1', meshid: meshA, name: 'PC-A1', osdesc: 'Windows' },
+        { _id: 'node//a2', meshid: meshA, name: 'PC-A2', osdesc: 'Windows' },
+        { _id: 'node//b1', meshid: meshB, name: 'PC-B1', osdesc: 'Windows' },
+    ];
+    const db = {
+        GetAllType(type, cb) {
+            if (type === 'mesh') return cb(null, [{ _id: meshA, name: 'Salle A' }, { _id: meshB, name: 'Salle B' }]);
+            if (type === 'node') return cb(null, nodes);
+            return cb(null, []);
+        },
+        powerfile: { find() { return { sort() { return { toArray: () => Promise.resolve([{ time: new Date(2026, 7, 31, 8, 0, 0, 0), power: 1 }]) }; } }; } },
+    };
+    const meshServer = { db, webserver: { wsagents: {} }, AddEventDispatch() {}, RemoveAllEventDispatch() {} };
+    const plugin = require('../usagectl').usagectl({ parent: meshServer });
+    const agent = n => ({ dbNodeKey: n._id, dbMeshKey: n.meshid, agentInfo: { agentId: 0 }, send() {} });
+    plugin.server_startup();
+    nodes.forEach(n => plugin.hook_processAgentData({ action: 'coreinfo', users: [] }, agent(n)));
+    // PC-A1 occupé de 8h à 10h, PC-A2 de 8h à 12h, PC-B1 jamais.
+    plugin.hook_processAgentData({ action: 'coreinfo', users: ['alice'] }, agent(nodes[0]));
+    plugin.hook_processAgentData({ action: 'coreinfo', users: ['bob'] }, agent(nodes[1]));
+    now = new Date(2026, 7, 31, 10, 0, 0, 0).getTime();
+    plugin.hook_processAgentData({ action: 'coreinfo', users: [] }, agent(nodes[0]));
+    now = new Date(2026, 7, 31, 12, 0, 0, 0).getTime();
+
+    async function ask(query) {
+        const { res, done } = makeResponse();
+        plugin.handleAdminReq({ query }, res, {});
+        const response = await done;
+        assert.equal(response.statusCode, 200, response.body);
+        return JSON.parse(response.body);
+    }
+    const week = { weekStart: '2026-08-31' };
+
+    const all = await ask({ action: 'salles', ...week });
+    assert.deepEqual(all.salles.map(s => s.name), ['Salle A', 'Salle B']);
+    assert.equal(all.salles[0].avgOnPct, 75);
+    assert.equal('prevWeekAvailable' in all, false);
+    assert.equal('deltaRel' in all.salles[0], false);
+
+    const onlyB = await ask({ action: 'salles', meshids: meshB, ...week });
+    assert.deepEqual(onlyB.salles.map(s => s.name), ['Salle B']);
+
+    const twoRooms = await ask({ action: 'salles', meshids: meshA + ',' + meshB, ...week });
+    assert.equal(twoRooms.salles.length, 2);
+
+    const oneNode = await ask({ action: 'salles', meshid: meshA, nodeids: 'node//a1', ...week });
+    assert.equal(oneNode.salles.length, 1);
+    assert.equal(oneNode.salles[0].nodes, 1);
+    assert.equal(oneNode.salles[0].avgOnPct, 50);
+
+    const detail = await ask({ action: 'salleDetail', meshid: meshA, nodeids: 'node//a2', ...week });
+    assert.deepEqual(detail.nodes.map(n => n.name), ['PC-A2']);
+    assert.equal(detail.nodes[0].onPct, 100);
+
+    const heat = await ask({ action: 'heatmap', meshid: 'all', meshids: meshB, ...week });
+    assert.equal(heat.nodesCount, 1);
+    assert.equal(heat.salles.length, 2, 'le menu des salles reste complet');
+
+    const top = await ask({ action: 'topPostes', meshid: meshA, nodeids: 'node//a1,node//a2', ...week });
+    assert.deepEqual(top.top.map(n => n.name), ['PC-A2', 'PC-A1']);
+
+    const hors = await ask({ action: 'horsHeures', meshid: 'all', nodeids: 'node//b1', ...week });
+    assert.deepEqual(hors.nodes.map(n => n.name), ['PC-B1']);
+
+    const rolling = await ask({ action: 'salles', from: '2026-08-31', to: '2026-08-31', schoolHours: '1', meshid: meshA, nodeids: 'node//a1' });
+    assert.equal(rolling.salles.length, 1);
+    assert.equal(rolling.salles[0].nodes, 1);
+    assert.equal(rolling.salles[0].avgOnPct, 50);
+
+    const rollingDetail = await ask({ action: 'salleDetail', from: '2026-08-31', to: '2026-08-31', schoolHours: '1', meshid: meshA, nodeids: 'node//a1' });
+    assert.deepEqual(rollingDetail.nodes.map(n => n.name), ['PC-A1']);
+
+    const logins = await ask({ action: 'loginTimes', nodeids: 'node//b1', ...week });
+    assert.deepEqual(logins.rows.map(r => r.name), ['PC-B1']);
+    const loginRooms = await ask({ action: 'loginTimes', meshids: meshA + ',' + meshB, ...week });
+    assert.equal(loginRooms.rows.length, 3);
 });

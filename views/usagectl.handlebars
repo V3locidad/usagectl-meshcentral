@@ -35,9 +35,6 @@
   .tabs { display: flex; gap: 4px; border-bottom: 1px solid #ddd; margin-bottom: 10px; }
   .tab { padding: 6px 14px; border-radius: 3px 3px 0 0; cursor: pointer; background: #f4f4f4; border: 1px solid transparent; border-bottom: none; font-size: 12px; }
   .tab.active { background: #fff; border-color: #ddd; font-weight: bold; }
-  .delta-up { color: #2ecc40; }
-  .delta-down { color: #d9534f; }
-  .delta-flat { color: #888; }
   .login-pending { color: #d97706; font-weight: bold; }
   .login-ready { color: #198754; }
   .login-failed { color: #b45309; font-weight: bold; }
@@ -115,6 +112,14 @@
   .top-cols > div { min-width:0; } .top-cols h3 { font-size:13px; }
   .heat-cell { width:auto; min-width:65px; height:42px; display:grid; place-items:center; border-radius:5px; }
   .empty { color:var(--muted); padding:32px; }
+  .selection-bar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; min-height:46px; margin:0 0 10px; padding:7px 12px; border:1px dashed #cbd6e3; border-radius:9px; color:var(--muted); font-size:12px; }
+  .selection-bar.active { border:1px solid #c7d9f6; background:var(--soft); color:var(--ink); }
+  .selection-bar .selection-actions { display:flex; gap:8px; margin-left:auto; }
+  .selection-bar:not(.active) .selection-actions { display:none; }
+  #content .sel-cell { width:44px; padding:0; text-align:center; }
+  .sel-cell label { display:flex; align-items:center; justify-content:center; min-height:42px; cursor:pointer; }
+  .sel-cell input { width:16px; height:16px; margin:0; cursor:pointer; }
+  #content tr.is-selected td { background:#f3f8ff; }
   @media(max-width:750px) {
     body { padding:10px; }
     .app-head { align-items:start; flex-direction:column; gap:8px; }
@@ -285,6 +290,11 @@
   var expandedLoginHistory = {};
   var inDetail = false;
   var detailMeshid = null;
+  // Sélection pour l'export PDF : salles cochées dans la liste, postes cochés
+  // dans le détail d'une salle (identifiant → nom).
+  var selectedRooms = {};
+  var selectedNodes = {};
+  var selectedNodesMesh = null;
   var progressTimer = null;
   var loginRefreshTimer = null;
 
@@ -470,10 +480,6 @@
       else if (k === 'nodes') { va = a.nodes || 0; vb = b.nodes || 0; }
       else if (k === 'pct') { va = (a.nodesWithData === 0) ? -1 : (a.avgOnPct || 0); vb = (b.nodesWithData === 0) ? -1 : (b.avgOnPct || 0); }
       else if (k === 'power') { va = a.avgPowerPct == null ? -1 : a.avgPowerPct; vb = b.avgPowerPct == null ? -1 : b.avgPowerPct; }
-      else if (k === 'delta') {
-        va = (a.deltaFromZero) ? 1e9 : (a.deltaRel == null ? -1e9 : a.deltaRel);
-        vb = (b.deltaFromZero) ? 1e9 : (b.deltaRel == null ? -1e9 : b.deltaRel);
-      }
       else if (k === 'usedMinutes') { va = a.avgOnMinutes == null ? -1 : a.avgOnMinutes; vb = b.avgOnMinutes == null ? -1 : b.avgOnMinutes; }
       else if (k === 'powerMinutes') { va = a.avgPowerMinutes == null ? -1 : a.avgPowerMinutes; vb = b.avgPowerMinutes == null ? -1 : b.avgPowerMinutes; }
       else if (k === 'weekMinutes') { va = a.avgObservedMinutes == null ? -1 : a.avgObservedMinutes; vb = b.avgObservedMinutes == null ? -1 : b.avgObservedMinutes; }
@@ -493,15 +499,15 @@
     if (!salles.length) { setContent('<div class="empty">Aucune salle avec ces filtres.</div>'); return; }
     salles = sortSalles(salles);
     var modeLabel = modeLabelText(r);
-    var showDelta = r.prevWeekAvailable;
     var thStyle = 'cursor:pointer;user-select:none';
     var html = '<div class="hdr"><h3>Salles (' + salles.length + ') — occupation par sessions ouvertes' + modeLabel + '</h3></div>'
+             + selectionBarHtml('salles')
              + '<div class="table-scroll" data-scroll-key="salles-0"><table><thead><tr>'
+             + selectAllCellHtml('Sélectionner toutes les salles affichées')
              + '<th style="' + thStyle + '" data-sort="name">Salle' + sortArrow('name') + '</th>'
              + '<th style="width:80px;' + thStyle + '" data-sort="nodes">Postes' + sortArrow('nodes') + '</th>'
              + '<th style="width:200px;' + thStyle + '" data-sort="pct">Occupation' + sortArrow('pct') + '</th>'
              + '<th style="width:100px;' + thStyle + '" data-sort="pct">%' + sortArrow('pct') + '</th>'
-             + (showDelta ? '<th style="width:100px;' + thStyle + '" data-sort="delta">Δ vs S-1' + sortArrow('delta') + '</th>' : '')
              + '<th style="width:110px;' + thStyle + '" data-sort="power">Taux allumé' + sortArrow('power') + '</th>'
              + '<th style="width:140px;' + thStyle + '" data-sort="usedMinutes" title="Durée moyenne avec une session utilisateur ouverte">Temps utilisé moy.' + sortArrow('usedMinutes') + '</th>'
              + '<th style="width:140px;' + thStyle + '" data-sort="powerMinutes" title="Durée moyenne pendant laquelle le poste était allumé">Temps allumé moy.' + sortArrow('powerMinutes') + '</th>'
@@ -510,22 +516,13 @@
     salles.forEach(function (s) {
       var noData = (s.nodesWithData === 0);
       var postesLabel = s.nodes + (s.nodesWithData != null && s.nodesWithData < s.nodes ? ' <span style="color:#aaa;font-size:11px">(' + s.nodesWithData + ' suivis)</span>' : '');
-      var deltaCell = '';
-      if (showDelta) {
-        if (s.deltaFromZero) { deltaCell = '<td class="delta-up" title="était à 0% la semaine précédente">↑ nouveau</td>'; }
-        else if (s.deltaRel == null) { deltaCell = '<td style="color:#aaa">—</td>'; }
-        else {
-          var cls = (s.deltaRel > 1) ? 'delta-up' : (s.deltaRel < -1) ? 'delta-down' : 'delta-flat';
-          var arrow = (s.deltaRel > 1) ? '↑' : (s.deltaRel < -1) ? '↓' : '→';
-          deltaCell = '<td class="' + cls + '" title="' + s.prevPct + ' % → ' + s.avgOnPct + ' %">' + arrow + ' ' + (s.deltaRel > 0 ? '+' : '') + s.deltaRel + ' %</td>';
-        }
-      }
-      html += '<tr class="clickable" data-meshid="' + escapeHtml(s.meshid) + '">'
+      var checked = !!selectedRooms[s.meshid];
+      html += '<tr class="clickable' + (checked ? ' is-selected' : '') + '" data-meshid="' + escapeHtml(s.meshid) + '">'
+            + selectCellHtml(s.meshid, s.name, checked, 'Sélectionner ' + s.name)
             + '<td><button class="room-link">' + escapeHtml(s.name) + '</button></td>'
             + '<td>' + postesLabel + '</td>'
             + '<td>' + (noData ? '<span style="color:#aaa;font-size:11px">pas de données</span>' : occBar(s.avgOnPct)) + '</td>'
             + '<td class="occLabel">' + (noData ? '—' : (s.avgOnPct + ' %')) + '</td>'
-            + deltaCell
             + '<td>' + (s.avgPowerPct == null ? '—' : (s.avgPowerPct + ' %')) + '</td>'
             + '<td>' + (s.avgOnMinutes == null ? '—' : formatHm(s.avgOnMinutes)) + '</td>'
             + '<td>' + (s.avgPowerMinutes == null ? '—' : formatHm(s.avgPowerMinutes)) + '</td>'
@@ -541,8 +538,12 @@
       + '<div class="overview-card"><b>' + measured + ' / ' + nodesTotal + '</b><span>Postes avec présence mesurée</span></div></div>' + html;
     setContent(html);
     Array.prototype.forEach.call($('content').querySelectorAll('tr.clickable'), function (tr) {
-      tr.onclick = function () { loadSalleDetail(tr.getAttribute('data-meshid')); };
+      tr.onclick = function (event) {
+        if (event && event.target && event.target.closest && event.target.closest('.sel-cell')) return;
+        loadSalleDetail(tr.getAttribute('data-meshid'));
+      };
     });
+    wireSelection(selectedRooms);
     Array.prototype.forEach.call($('content').querySelectorAll('th[data-sort]'), function (th) {
       th.setAttribute('tabindex', '0');
       th.setAttribute('aria-sort', sallesSort.key === th.getAttribute('data-sort') ? (sallesSort.dir === 1 ? 'ascending' : 'descending') : 'none');
@@ -559,6 +560,7 @@
   }
   function loadSalleDetail(meshid, force) {
     if (!inDetail || detailMeshid !== meshid) { sallesFilter = $('filterInput').value; $('filterInput').value = ''; }
+    if (selectedNodesMesh !== meshid) { clearSelection(selectedNodes); selectedNodesMesh = meshid; }
     currentTab = 'salles'; inDetail = true; detailMeshid = meshid; setActiveTab();
     var q = getQuery(); q.meshid = meshid; if (force) q.force = '1';
     return requestView('salleDetail', q, function (r) { lastDetailResult = r; renderSalleDetail(); });
@@ -573,7 +575,9 @@
     if (!nodes.length) html += '<div class="empty">Aucun poste.</div>';
     else {
       var showOff = r.weekMode;
-      html += '<div class="table-scroll" data-scroll-key="detail-0"><table><thead><tr>'
+      html += selectionBarHtml('postes')
+            + '<div class="table-scroll" data-scroll-key="detail-0"><table><thead><tr>'
+            + selectAllCellHtml('Sélectionner tous les postes affichés')
             + '<th>Poste</th><th>OS</th>'
             + '<th style="width:200px">Occupation (session)</th>'
             + '<th style="width:100px">%</th>'
@@ -585,7 +589,9 @@
             + '</tr></thead><tbody>';
       nodes.forEach(function (n) {
         var hasData = (n.hasData !== false) && (n.onPct !== null);
-        html += '<tr>'
+        var checked = !!selectedNodes[n.id];
+        html += '<tr' + (checked ? ' class="is-selected"' : '') + '>'
+              + selectCellHtml(n.id, n.name, checked, 'Sélectionner ' + n.name)
               + '<td>' + escapeHtml(n.name) + '</td>'
               + '<td style="font-size:11px;color:#666">' + escapeHtml(n.os) + '</td>'
               + '<td>' + (hasData ? occBar(n.onPct) : '<span style="color:#aaa;font-size:11px">pas de données</span>') + '</td>'
@@ -601,6 +607,119 @@
     }
     setContent(html);
     $('backBtn').onclick = function () { $('filterInput').value = sallesFilter; loadSalles(false); };
+    wireSelection(selectedNodes);
+  }
+
+  // ====== Sélection de salles ou de postes pour l'export ======
+  function plural(n, one, many) { return n + ' ' + (n > 1 ? many : one); }
+  function byName(a, b) { return String(a).localeCompare(String(b), 'fr', { numeric: true }); }
+  function selectAllCellHtml(label) {
+    return '<th class="sel-cell"><label><input type="checkbox" id="selectAllRows" aria-label="' + escapeHtml(label) + '"></label></th>';
+  }
+  function selectCellHtml(id, name, checked, label) {
+    return '<td class="sel-cell"><label><input type="checkbox" class="row-check" data-id="' + escapeHtml(id) + '" data-name="' + escapeHtml(name)
+         + '" aria-label="' + escapeHtml(label) + '"' + (checked ? ' checked' : '') + '></label></td>';
+  }
+  function selectionBarHtml(kind) {
+    var hint = kind === 'salles'
+      ? 'Cochez des salles pour n’exporter qu’elles dans le rapport PDF.'
+      : 'Cochez des postes pour n’exporter qu’eux ; sans sélection, le rapport couvre toute la salle.';
+    return '<div class="selection-bar" id="selectionBar" data-hint="' + escapeHtml(hint) + '"><span id="selectionCount">' + escapeHtml(hint) + '</span>'
+         + '<span class="selection-actions"><button id="selectionPdfBtn" class="primary">Exporter la sélection (PDF)</button>'
+         + '<button id="selectionClearBtn">Tout désélectionner</button></span></div>';
+  }
+  function rowChecks() { return Array.prototype.slice.call($('content').querySelectorAll('input.row-check')); }
+  function clearSelection(map) { Object.keys(map).forEach(function (k) { delete map[k]; }); }
+  function setChecked(map, box, checked) {
+    box.checked = checked;
+    if (checked) map[box.getAttribute('data-id')] = box.getAttribute('data-name');
+    else delete map[box.getAttribute('data-id')];
+    var row = box.closest && box.closest('tr');
+    if (row) row.classList.toggle('is-selected', checked);
+  }
+  function wireSelection(map) {
+    rowChecks().forEach(function (box) {
+      box.onchange = function () { setChecked(map, box, box.checked); updateSelectionUi(); };
+    });
+    var all = $('selectAllRows');
+    if (all) all.onchange = function () {
+      rowChecks().forEach(function (box) { setChecked(map, box, all.checked); });
+      updateSelectionUi();
+    };
+    var clear = $('selectionClearBtn');
+    if (clear) clear.onclick = function () {
+      clearSelection(map);
+      rowChecks().forEach(function (box) { setChecked(map, box, false); });
+      updateSelectionUi();
+    };
+    var exportBtn = $('selectionPdfBtn');
+    if (exportBtn) exportBtn.onclick = function () { buildAndDownloadPdf(); };
+    updateSelectionUi();
+  }
+  function updateSelectionUi() {
+    var nodesView = currentTab === 'salles' && inDetail;
+    var count = Object.keys(nodesView ? selectedNodes : selectedRooms).length;
+    var bar = $('selectionBar');
+    if (bar && bar.classList) {
+      bar.classList.toggle('active', count > 0);
+      var text = $('selectionCount');
+      if (text) text.textContent = count
+        ? (nodesView ? plural(count, 'poste sélectionné', 'postes sélectionnés') : plural(count, 'salle sélectionnée', 'salles sélectionnées'))
+        : (bar.getAttribute('data-hint') || '');
+    }
+    var all = $('selectAllRows');
+    if (all) {
+      var boxes = rowChecks();
+      var checked = boxes.filter(function (b) { return b.checked; }).length;
+      all.checked = boxes.length > 0 && checked === boxes.length;
+      all.indeterminate = checked > 0 && checked < boxes.length;
+    }
+    updatePdfButton();
+  }
+  function roomName(meshid) {
+    var list = (lastSallesResult && lastSallesResult.salles) || [];
+    var room = list.filter(function (s) { return s.meshid === meshid; })[0];
+    return room ? room.name : (selectedRooms[meshid] || meshid);
+  }
+  function namesLabel(names, max) {
+    var shown = names.slice(0, max).join(', ');
+    return names.length > max ? shown + '… (+' + (names.length - max) + ')' : shown;
+  }
+  // Périmètre du rapport PDF : la sélection n'est utilisée que dans l'onglet
+  // Salles, là où elle est visible.
+  function pdfScope() {
+    var all = { kind: 'all', single: false, params: {}, label: 'Toutes les salles', title: 'Lycée — toutes les salles', short: '', file: '' };
+    if (currentTab !== 'salles') return all;
+    var meshid = inDetail ? detailMeshid : null;
+    var rooms = Object.keys(selectedRooms);
+    if (!meshid && rooms.length === 1) meshid = rooms[0];
+    if (meshid) {
+      var room = roomName(meshid);
+      var nodeIds = inDetail && selectedNodesMesh === meshid ? Object.keys(selectedNodes) : [];
+      if (nodeIds.length) {
+        var nodeNames = nodeIds.map(function (id) { return selectedNodes[id]; }).sort(byName);
+        var count = plural(nodeIds.length, 'poste', 'postes');
+        return { kind: 'nodes', single: true, params: { meshid: meshid, nodeids: nodeIds.join(',') },
+          label: 'Salle ' + room + ' — ' + count + ' : ' + namesLabel(nodeNames, 12), title: 'Salle ' + room + ' — ' + count,
+          short: count, file: safeFilename(room) + '_' + nodeIds.length + '-postes' };
+      }
+      return { kind: 'room', single: true, params: { meshid: meshid }, label: 'Salle ' + room, title: 'Salle ' + room,
+        short: 'salle ' + room, file: safeFilename(room) };
+    }
+    if (rooms.length > 1) {
+      var names = rooms.map(roomName).sort(byName);
+      var roomsCount = plural(rooms.length, 'salle', 'salles');
+      return { kind: 'rooms', single: false, params: { meshids: rooms.join(',') }, label: roomsCount + ' : ' + namesLabel(names, 12),
+        title: 'Sélection — ' + roomsCount, short: roomsCount, file: rooms.length + '-salles' };
+    }
+    return all;
+  }
+  function updatePdfButton() {
+    var btn = $('pdfBtn');
+    if (!btn || btn.disabled) return;
+    var scope = pdfScope();
+    btn.textContent = 'Rapport PDF' + (scope.short ? ' · ' + scope.short : '');
+    btn.title = 'Télécharger le rapport de la période sélectionnée — ' + scope.label;
   }
 
   // ====== Onglet Heat-map ======
@@ -824,6 +943,7 @@
     $('content').setAttribute('aria-labelledby', 'tab-' + currentTab);
     $('filterInput').disabled = currentTab === 'heatmap';
     $('forceBtn').disabled = !!activeRequest || !isWeekMode() || currentTab === 'loginTimes';
+    updatePdfButton();
   }
   function loadCurrentTab(force) {
     if (currentTab === 'salles') return inDetail ? loadSalleDetail(detailMeshid, force) : loadSalles(force);
@@ -900,43 +1020,42 @@
 
   function buildAndDownloadPdf() {
     var btn = $('pdfBtn'); btn.disabled = true; btn.textContent = '⏳ Préparation…';
+    var scope = pdfScope();
     loadHtml2Pdf().then(function () {
-      var q = getQuery();
-      var roomOnly = currentTab === 'salles' && inDetail && detailMeshid;
-      var roomName = '';
-      if (roomOnly) {
-        q.meshid = detailMeshid;
-        var room = lastSallesResult && (lastSallesResult.salles || []).filter(function (s) { return s.meshid === detailMeshid; })[0];
-        roomName = room ? room.name : detailMeshid;
-      }
+      var q = Object.assign(getQuery(), scope.params);
+      function filename(period) { return 'usagectl_' + (scope.file ? scope.file + '_' : '') + period + '.pdf'; }
+      // Une seule salle (entière ou quelques postes) : tableau détaillé par poste.
+      var detailRequest = scope.single ? api('salleDetail', q) : Promise.resolve(null);
+      btn.textContent = '⏳ Calcul…';
       if (!isWeekMode()) {
-        btn.textContent = '⏳ Calcul…';
         return Promise.all([
           api('salles', q),
           api('loginTimes', q),
+          detailRequest,
         ]).then(function (r) {
           btn.textContent = '⏳ Rendu PDF…';
-          var html = reportInnerRolling(r[0], r[1]);
+          var html = reportInnerRolling(r[0], r[1], scope, r[2]);
           var periodFile = $('modeSel').value === 'custom' ? (q.from + '_' + q.to) : ('rolling_' + $('daysSel').value + 'j');
-          return renderPdf(html, 'usagectl_' + (roomOnly ? safeFilename(roomName) + '_' : '') + periodFile + '.pdf', pdfProgress(btn));
+          return renderPdf(html, filename(periodFile), pdfProgress(btn));
         });
       }
-      btn.textContent = '⏳ Calcul…';
+      var allRooms = Object.assign({ meshid: 'all' }, q);
       return Promise.all([
         api('salles', q),
-        api('heatmap', Object.assign({ meshid: roomOnly ? detailMeshid : 'all' }, q)),
-        api('horsHeures', Object.assign({ meshid: roomOnly ? detailMeshid : 'all' }, q)),
+        api('heatmap', allRooms),
+        api('horsHeures', allRooms),
         api('topPostes', q),
         api('loginTimes', q),
+        detailRequest,
       ]).then(function (r) {
         btn.textContent = '⏳ Rendu PDF…';
-        var html = reportInnerWeek(r[0], r[1], r[2], r[3], r[4]);
-        return renderPdf(html, 'usagectl_' + (roomOnly ? safeFilename(roomName) + '_' : '') + q.weekStart + '.pdf', pdfProgress(btn));
+        var html = reportInnerWeek(r[0], r[1], r[2], r[3], r[4], scope, r[5]);
+        return renderPdf(html, filename(q.weekStart), pdfProgress(btn));
       });
     }).catch(function (e) {
       alert('Erreur génération PDF: ' + e.message);
     }).then(function () {
-      btn.disabled = false; btn.textContent = 'Rapport PDF';
+      btn.disabled = false; updatePdfButton();
     });
   }
 
@@ -1112,9 +1231,6 @@
          + '.bar.lvl3 > span { background: #2ecc40; }'
          + '.page-break { page-break-before: always; }'
          + '.avoid-break { page-break-inside: avoid; }'
-         + '.delta-up { color: #2ecc40; font-weight: 600; }'
-         + '.delta-down { color: #d9534f; font-weight: 600; }'
-         + '.delta-flat { color: #888; }'
          + '.heat { border-collapse: separate; border-spacing: 3px; margin: 8px auto; }'
          + '.heat th { background: transparent; font-size: 10px; color: #555; padding: 4px 6px; border: none; }'
          + '.heat td { padding: 0; border: none; }'
@@ -1140,11 +1256,10 @@
          + '</span>';
   }
 
-  function reportInnerWeek(salles, heatmap, hors, top, loginTimes) {
+  function reportInnerWeek(salles, heatmap, hors, top, loginTimes, scope, detail) {
     var weekLabel = salles.weekLabel || '';
     var sallesList = salles.salles || [];
-    var roomOnly = sallesList.length === 1 && loginTimes && loginTimes.filteredMeshid;
-    var scopeLabel = roomOnly ? 'Salle ' + sallesList[0].name : 'Toutes les salles';
+    var scopeLabel = scope ? scope.label : 'Toutes les salles';
     var withDataTotal = sallesList.reduce(function (s, x) { return s + (x.nodesWithData || 0); }, 0);
     var nodesTotal = sallesList.reduce(function (s, x) { return s + (x.nodes || 0); }, 0);
     var avgGlobal = 0;
@@ -1183,27 +1298,14 @@
 
     // Salles table
     html += '<h2>Détail par salle</h2>';
-    var showDelta = salles.prevWeekAvailable;
     html += '<table><thead><tr><th>Salle</th><th style="width:55px">Postes</th><th style="width:105px">Occupation</th><th style="width:45px">%</th>'
-          + (showDelta ? '<th style="width:80px">Δ S-1</th>' : '')
           + '<th style="width:55px">Allumé %</th><th style="width:65px">Utilisé</th><th style="width:65px">Allumé</th><th style="width:65px">Semaine</th></tr></thead><tbody>';
     sallesList.forEach(function (s) {
       var noData = (s.nodesWithData === 0);
-      var deltaCell = '';
-      if (showDelta) {
-        if (s.deltaFromZero) deltaCell = '<td class="delta-up">↑ nouveau</td>';
-        else if (s.deltaRel == null) deltaCell = '<td class="muted">—</td>';
-        else {
-          var cls = (s.deltaRel > 1) ? 'delta-up' : (s.deltaRel < -1) ? 'delta-down' : 'delta-flat';
-          var arrow = (s.deltaRel > 1) ? '↑' : (s.deltaRel < -1) ? '↓' : '→';
-          deltaCell = '<td class="' + cls + '">' + arrow + ' ' + (s.deltaRel > 0 ? '+' : '') + s.deltaRel + ' %</td>';
-        }
-      }
       html += '<tr><td><b>' + escapeHtml(s.name) + '</b></td>'
             + '<td>' + s.nodes + (s.nodesWithData < s.nodes ? ' <span class="muted">(' + s.nodesWithData + ')</span>' : '') + '</td>'
             + '<td>' + (noData ? '<span class="muted">pas de données</span>' : barCell(s.avgOnPct)) + '</td>'
             + '<td><b>' + (noData ? '—' : s.avgOnPct + ' %') + '</b></td>'
-            + deltaCell
             + '<td>' + (s.avgPowerPct == null ? '—' : s.avgPowerPct + ' %') + '</td>'
             + '<td>' + (s.avgOnMinutes == null ? '—' : formatHm(s.avgOnMinutes)) + '</td>'
             + '<td>' + (s.avgPowerMinutes == null ? '—' : formatHm(s.avgPowerMinutes)) + '</td>'
@@ -1211,6 +1313,7 @@
     });
     html += '</tbody></table>';
     html += '<div class="muted" style="margin-top:6px;font-size:9px">Durées moyennes par poste. « Semaine » est la période déjà mesurée, jusqu’à 50h pour une semaine complète.</div>';
+    html += reportPostesTable(detail, true);
 
     // Page 2 : Heat-map
     html += '<div class="page-break"></div>';
@@ -1232,13 +1335,16 @@
     html += '</tbody></table>';
     html += '<div class="legend"><span>0 %</span><span class="grad"></span><span>100 %</span></div>';
 
-    // Page 3 : Top postes (deux colonnes)
-    html += '<div class="page-break"></div>';
-    html += '<h2>Top postes</h2>';
-    html += '<div class="two-cols">'
-          + '<div class="avoid-break"><h3>🔥 Les 10 plus utilisés</h3>' + topTable(top.top) + '</div>'
-          + '<div class="avoid-break"><h3>💤 Les 10 moins utilisés</h3>' + topTable(top.bottom) + '</div>'
-          + '</div>';
+    // Page 3 : Top postes (deux colonnes). Pour une seule salle, le détail
+    // par poste ci-dessus les montre déjà tous.
+    if (!(scope && scope.single)) {
+      html += '<div class="page-break"></div>';
+      html += '<h2>Top postes</h2>';
+      html += '<div class="two-cols">'
+            + '<div class="avoid-break"><h3>🔥 Les 10 plus utilisés</h3>' + topTable(top.top) + '</div>'
+            + '<div class="avoid-break"><h3>💤 Les 10 moins utilisés</h3>' + topTable(top.bottom) + '</div>'
+            + '</div>';
+    }
 
     // Page 4 : Hors-heures top 25
     var horsList = (hors.nodes || []).filter(function (n) { return n.offMinutes > 0; }).slice(0, 25);
@@ -1256,10 +1362,34 @@
       html += '</tbody></table>';
     }
 
-    html += reportLoginTimes(loginTimes);
+    html += reportLoginTimes(loginTimes, scope);
 
     html += '<div class="footer-note muted" style="margin-top:18px;text-align:center;font-size:9px">usagectl · ' + escapeHtml(weekLabel) + ' · généré le ' + nowLabel + '</div>';
     return html;
+  }
+
+  function reportPostesTable(detail, showOff) {
+    var nodes = (detail && detail.nodes) || [];
+    if (!nodes.length) return '';
+    var html = '<h2>Détail par poste</h2>'
+             + '<table><thead><tr><th>Poste</th><th style="width:105px">Occupation</th><th style="width:48px">%</th>'
+             + '<th style="width:58px">Utilisé</th><th style="width:58px">Allumé %</th><th style="width:58px">Allumé</th><th style="width:62px">Mesuré</th>'
+             + (showOff ? '<th style="width:72px">Hors heures</th>' : '')
+             + '</tr></thead><tbody>';
+    nodes.forEach(function (n) {
+      var hasData = n.hasData !== false && n.onPct != null;
+      html += '<tr><td><b>' + escapeHtml(n.name) + '</b></td>'
+            + '<td>' + (hasData ? barCell(n.onPct) : '<span class="muted">pas de données</span>') + '</td>'
+            + '<td><b>' + (hasData ? n.onPct + ' %' : '—') + '</b></td>'
+            + '<td>' + (n.onMinutes == null ? '—' : formatHm(n.onMinutes)) + '</td>'
+            + '<td>' + (n.powerPct == null ? '—' : n.powerPct + ' %') + '</td>'
+            + '<td>' + (n.powerMinutes == null ? '—' : formatHm(n.powerMinutes)) + '</td>'
+            + '<td>' + (n.observedMinutes == null ? '—' : formatHm(n.observedMinutes)) + '</td>'
+            + (showOff ? '<td>' + (n.offMinutes == null ? '—' : formatHm(n.offMinutes)) + '</td>' : '')
+            + '</tr>';
+    });
+    return html + '</tbody></table>'
+         + '<div class="muted" style="margin-top:6px;font-size:9px">« Mesuré » est la durée pendant laquelle la présence du poste a été suivie sur la période.</div>';
   }
 
   function topTable(list) {
@@ -1272,7 +1402,7 @@
     return h;
   }
 
-  function reportLoginTimes(loginTimes) {
+  function reportLoginTimes(loginTimes, scope) {
     var rows = (loginTimes && loginTimes.rows) || [];
     var roomStats = (loginTimes && loginTimes.roomStats) || [];
     var globalStats = (loginTimes && loginTimes.globalStats) || {};
@@ -1280,7 +1410,7 @@
              + '<h2>Temps d’ouverture de session Windows</h2>'
              + '<div class="muted" style="margin-bottom:10px">Délai entre le meilleur départ fourni par Windows et la disponibilité confirmée du bureau. Le départ est la dernière saisie Windows lorsqu’elle est disponible ; sinon, l’heure de création de la session Windows est utilisée. La source exacte figure dans l’historique. Les connexions toujours en cours sont indiquées à l’instant de génération.</div>';
     if (!rows.length) return html + '<div class="muted">Aucun poste Windows sur cette période.</div>';
-    var scopeLabel = loginTimes && loginTimes.filteredMeshid && roomStats.length ? roomStats[0].name : 'Lycée — toutes les salles';
+    var scopeLabel = scope ? scope.title : 'Lycée — toutes les salles';
     html += '<h3 style="margin-top:14px">Temps moyen de connexion</h3>'
           + '<table><thead><tr><th>Périmètre</th><th>Moyenne</th><th>Mesures</th><th>Postes mesurés</th></tr></thead><tbody>'
           + '<tr><td><b>' + escapeHtml(scopeLabel) + '</b></td><td><b>' + formatDurationMs(globalStats.avgMs) + '</b></td>'
@@ -1342,12 +1472,12 @@
     return html;
   }
 
-  function reportInnerRolling(salles, loginTimes) {
+  function reportInnerRolling(salles, loginTimes, scope, detail) {
     var sallesList = salles.salles || [];
     var now = new Date();
     var nowLabel = pad(now.getDate()) + '/' + pad(now.getMonth() + 1) + '/' + now.getFullYear() + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes());
     var periodLabel = salles.periodLabel || (salles.days === 1 ? '24 dernières heures' : (salles.days + ' derniers jours'));
-    var scopeLabel = sallesList.length === 1 ? 'Salle ' + sallesList[0].name : 'Toutes les salles';
+    var scopeLabel = scope ? scope.label : 'Toutes les salles';
     var html = '';
     html += '<div class="cover"><h1>Occupation réelle des postes</h1>'
           + '<div class="sub">' + escapeHtml(scopeLabel) + ' — ' + escapeHtml(periodLabel) + ' · sessions OS ouvertes</div>'
@@ -1365,7 +1495,8 @@
     });
     html += '</tbody></table>';
     html += '<div class="muted" style="margin-top:6px;font-size:9px">Durées moyennes par poste sur la période sélectionnée.</div>';
-    html += reportLoginTimes(loginTimes);
+    html += reportPostesTable(detail, false);
+    html += reportLoginTimes(loginTimes, scope);
     html += '<div class="muted" style="margin-top:18px;text-align:center;font-size:9px">usagectl · ' + nowLabel + '</div>';
     return html;
   }

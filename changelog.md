@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.56 — 2026-12-14
+
+- Sélection pour l’export : dans l’onglet Salles, des cases permettent de cocher plusieurs salles ; dans le détail d’une salle, de cocher seulement quelques postes. Le bouton « Rapport PDF » et le bouton « Exporter la sélection (PDF) » produisent alors le rapport de cette seule sélection, avec son périmètre en couverture et dans le nom du fichier.
+- Les calculs du serveur (salles, détail, occupation horaire, hors horaires, classement, temps de connexion, périodes glissantes) acceptent la sélection via `meshids` et `nodeids`.
+- Le rapport d’une seule salle, entière ou réduite à quelques postes, contient un tableau détaillé par poste à la place du classement des 10 postes les plus et les moins utilisés.
+- Suppression de la variation par rapport à la semaine précédente (« Δ vs S-1 ») dans l’onglet Salles et dans les rapports PDF.
+
 ## 0.0.55 — 2026-12-14
 
 - Correction de l’export PDF des rapports longs : le rapport est désormais découpé en pages A4 et chaque page est dessinée séparément. Rendu d’un seul bloc, un long historique de connexions dépassait la taille maximale d’un canvas : Firefox affichait « Canvas exceeds max size » et Chrome produisait des pages blanches.

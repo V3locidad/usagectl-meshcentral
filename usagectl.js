@@ -16,7 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const PLUGIN_VERSION = '0.0.55';
+const PLUGIN_VERSION = '0.0.56';
 const CACHE_VERSION = 5;
 const CACHE_FILE = path.join(__dirname, 'usagectl-cache.json');
 const PRESENCE_VERSION = 1;
@@ -1173,11 +1173,31 @@ module.exports.usagectl = function (parent) {
         const f = new Date(d); f.setDate(f.getDate() + 4);
         return 'Lun ' + fmtDM(d) + ' → Ven ' + fmtDM(f);
     }
-    function prevWeekKey(weekKey) {
-        const p = weekKey.split('-').map(Number);
-        const d = mondayOf(new Date(p[0], p[1] - 1, p[2]));
-        d.setDate(d.getDate() - 7);
-        return fmtIso(d);
+    // Sélection demandée par l'interface : plusieurs salles (`meshids`) ou
+    // quelques postes (`nodeids`), séparés par des virgules. `meshid` reste
+    // accepté pour une seule salle ; « all » désigne toutes les salles.
+    function requestedSelection(req) {
+        const list = v => String(v || '').split(',').map(x => x.trim()).filter(Boolean);
+        const meshids = list(req.query.meshids);
+        const single = String(req.query.meshid || '').trim();
+        if (single && single !== 'all' && meshids.indexOf(single) < 0) meshids.push(single);
+        const nodeids = list(req.query.nodeids);
+        return {
+            meshids: meshids.length ? new Set(meshids) : null,
+            nodeids: nodeids.length ? new Set(nodeids) : null,
+        };
+    }
+    function inSelection(sel, meshid, nodeid) {
+        return (!sel.meshids || sel.meshids.has(meshid)) && (!sel.nodeids || sel.nodeids.has(nodeid));
+    }
+    function selectNodesByMesh(nodesByMesh, sel) {
+        if (!sel.meshids && !sel.nodeids) return nodesByMesh;
+        const out = {};
+        Object.keys(nodesByMesh).forEach(mid => {
+            const list = nodesByMesh[mid].filter(n => inSelection(sel, mid, n.id));
+            if (list.length) out[mid] = list;
+        });
+        return out;
     }
     function sallesFromWeek(data) {
         const tSchool = data.totalSchoolMs || 1;
@@ -1210,43 +1230,23 @@ module.exports.usagectl = function (parent) {
         const tSchool = data.totalSchoolMs || 1;
         const tOff = data.totalOffMs || 1;
         const lbl = weekLabel(data);
+        // Les calculs portent sur la sélection ; les listes de salles des
+        // menus déroulants restent complètes.
+        const selected = selectNodesByMesh(data.nodesByMesh, requestedSelection(req));
 
         if (action === 'salles') {
-            const requestedMeshId = String(req.query.meshid || '').trim();
-            const salles = sallesFromWeek(data).filter(s => !requestedMeshId || s.meshid === requestedMeshId);
-            // Delta vs semaine précédente si déjà en cache (lecture seule)
-            const prevKey = prevWeekKey(data.weekKey);
-            const prev = cache.weeks[prevKey];
-            if (prev) {
-                const prevByMesh = {};
-                sallesFromWeek(prev).forEach(s => { prevByMesh[s.meshid] = s.avgOnPct; });
-                salles.forEach(s => {
-                    if (prevByMesh[s.meshid] != null) {
-                        s.prevPct = prevByMesh[s.meshid];
-                        // Variation relative en % (ex : 40% → 51% → +27.5%)
-                        if (s.prevPct > 0) {
-                            s.deltaRel = Math.round(((s.avgOnPct - s.prevPct) / s.prevPct * 100) * 10) / 10;
-                        } else if (s.avgOnPct > 0) {
-                            s.deltaRel = null; // partait de 0 → infini, on n'affiche rien
-                            s.deltaFromZero = true;
-                        } else {
-                            s.deltaRel = 0;
-                        }
-                    }
-                });
-            }
+            const salles = sallesFromWeek(Object.assign({}, data, { nodesByMesh: selected }));
             return sendJson(res, 200, {
                 salles, weekMode: true, weekLabel: lbl,
                 totalMinutes: Math.round(tSchool / 60000), days: 7,
                 cachedAt: data.computedAt, permanent: data.permanent,
-                prevWeekAvailable: !!prev,
                 presenceSince: presenceSinceMs(), metric: 'loggedInSessions',
             });
         }
 
         if (action === 'salleDetail') {
             const mid = String(req.query.meshid || '');
-            const nodes = (data.nodesByMesh[mid] || []).map(n => {
+            const nodes = (selected[mid] || []).map(n => {
                 const occupied = sumArr(n.buckets || []);
                 const observed = sumArr(n.observedBuckets || []);
                 const power = sumArr(n.powerBuckets || []);
@@ -1273,11 +1273,7 @@ module.exports.usagectl = function (parent) {
         if (action === 'heatmap') {
             const mid = String(req.query.meshid || 'all');
             let nodes = [];
-            if (mid === 'all') {
-                Object.keys(data.nodesByMesh).forEach(k => { nodes = nodes.concat(data.nodesByMesh[k]); });
-            } else {
-                nodes = data.nodesByMesh[mid] || [];
-            }
+            Object.keys(selected).forEach(k => { nodes = nodes.concat(selected[k]); });
             const withData = nodes.filter(n => n.hasPresenceData || n.hasData);
             const grid = new Array(50).fill(null);
             const observedGrid = new Array(50).fill(0);
@@ -1304,14 +1300,10 @@ module.exports.usagectl = function (parent) {
 
         if (action === 'horsHeures') {
             const mid = String(req.query.meshid || 'all');
-            let nodes = [];
-            if (mid === 'all') {
-                Object.keys(data.nodesByMesh).forEach(k => {
-                    data.nodesByMesh[k].forEach(n => { nodes.push(Object.assign({}, n, { meshName: data.meshNames[k] || k })); });
-                });
-            } else {
-                (data.nodesByMesh[mid] || []).forEach(n => nodes.push(Object.assign({}, n, { meshName: data.meshNames[mid] || mid })));
-            }
+            const nodes = [];
+            Object.keys(selected).forEach(k => {
+                selected[k].forEach(n => { nodes.push(Object.assign({}, n, { meshName: data.meshNames[k] || k })); });
+            });
             const list = nodes.filter(n => n.hasPowerData || (!n.hasPresenceData && n.hasData)).map(n => ({
                 id: n.id, name: n.name, mesh: n.meshName,
                 offMinutes: Math.round(n.offMs / 60000),
@@ -1327,10 +1319,8 @@ module.exports.usagectl = function (parent) {
 
         if (action === 'topPostes') {
             const all = [];
-            const requestedMeshId = String(req.query.meshid || '').trim();
-            Object.keys(data.nodesByMesh).forEach(k => {
-                if (requestedMeshId && k !== requestedMeshId) return;
-                data.nodesByMesh[k].forEach(n => {
+            Object.keys(selected).forEach(k => {
+                selected[k].forEach(n => {
                     const observed = sumArr(n.observedBuckets || []);
                     if (!observed) return;
                     const on = sumArr(n.buckets || []);
@@ -1419,8 +1409,8 @@ module.exports.usagectl = function (parent) {
                 });
                 db.GetAllType('node', function (e2, nodes) {
                     if (e2) return sendJson(res, 500, { error: e2.message });
-                    const requestedMeshId = String(req.query.meshid || '').trim();
-                    const allNodes = (nodes || []).filter(n => n && n._id && n.meshid && !excludedIds.has(n.meshid) && (!requestedMeshId || n.meshid === requestedMeshId));
+                    const sel = requestedSelection(req);
+                    const allNodes = (nodes || []).filter(n => n && n._id && n.meshid && !excludedIds.has(n.meshid) && inSelection(sel, n.meshid, n._id));
                     currentJob = { kind: 'rolling', processed: 0, total: allNodes.length, startedAt: Date.now() };
                     const agg = {};
                     runPool(allNodes, CONCURRENCY, function (n, _i, doneOne) {
@@ -1474,9 +1464,10 @@ module.exports.usagectl = function (parent) {
         }
         if (action === 'salleDetail') {
             const meshid = String(req.query.meshid || '');
+            const sel = requestedSelection(req);
             db.GetAllType('node', function (e, nodes) {
                 if (e) return sendJson(res, 500, { error: e.message });
-                const list = (nodes || []).filter(n => n && n.meshid === meshid);
+                const list = (nodes || []).filter(n => n && n.meshid === meshid && inSelection(sel, n.meshid, n._id));
                 const out = [];
                 currentJob = { kind: 'rolling-detail', processed: 0, total: list.length, startedAt: Date.now() };
                 runPool(list, CONCURRENCY, function (n, _i, doneOne) {
@@ -1549,6 +1540,7 @@ module.exports.usagectl = function (parent) {
         try { range = loginRange(req); }
         catch (e) { return sendJson(res, 400, { error: e.message }); }
         const requestedMeshId = String(req.query.meshid || '').trim();
+        const sel = requestedSelection(req);
         db.GetAllType('mesh', function (e1, meshes) {
             if (e1) return sendJson(res, 500, { error: e1.message || String(e1) });
             const meshNames = {};
@@ -1561,7 +1553,7 @@ module.exports.usagectl = function (parent) {
             db.GetAllType('node', function (e2, nodes) {
                 if (e2) return sendJson(res, 500, { error: e2.message || String(e2) });
                 const now = Date.now();
-                const rows = (nodes || []).filter(n => n && n._id && !excluded.has(n.meshid) && isWindowsNode(n) && (!requestedMeshId || n.meshid === requestedMeshId)).map(n => {
+                const rows = (nodes || []).filter(n => n && n._id && !excluded.has(n.meshid) && isWindowsNode(n) && inSelection(sel, n.meshid, n._id)).map(n => {
                     const rec = loginData.nodes[n._id];
                     const events = (rec && Array.isArray(rec.events) ? rec.events : []).filter(e => {
                         const startAt = Number(e && e[0]);
